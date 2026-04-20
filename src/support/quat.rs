@@ -42,11 +42,13 @@ pub fn quat_prod(p: &Vector4<f64>, q: &Vector4<f64>) -> Vector4<f64> {
                  p[0] * q[3] + p[1] * q[2] - p[2] * q[1] + p[3] * q[0])
 }
 
+#[inline]
 pub fn quat_conj(mut q: Vector4<f64>) -> Vector4<f64> {
     *q.fixed_rows_mut::<3>(1) = *-q.fixed_rows::<3>(1);
     q
 }
 
+#[inline]
 pub fn quat_rotate_point(q: &Vector4<f64>, p: &Vector3<f64>) -> Vector3<f64> {
     Vector3::from(quat_prod(q, &quat_prod(&Vector4::new(0.0, p[0], p[1], p[2]), &quat_conj(*q))).fixed_rows::<3>(1))
 }

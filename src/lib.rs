@@ -81,7 +81,7 @@ impl<'a> FrameState<'a> {
     pub fn loss_single(&self, gyro_delay: f64, motion_estimate: &DVector<f64>) -> f64 {
         let p = opt_compute_problem(self.timestamp_us, gyro_delay, self.problem);
         let r = (p * motion_estimate) * (self.var_k / motion_estimate.norm());
-        let rho = r.map(|v| libm::log1p(v * v));
+        let rho = r.map(|v| (v * v).ln_1p());
         rho.sum()
     }
 
@@ -208,7 +208,7 @@ impl<'a> SyncProblem<'a> {
                 let m = opt_guess_translational_motion(&p, 20);
                 let k = clamp_k(1.0 / (&p * &m).norm() * 1e2);
                 let r = (&p * &m) * (k / m.norm());
-                let rho = r.map(|v| libm::log1p(v * v).sqrt());
+                let rho = r.map(|v| (v * v).ln_1p().sqrt());
                 rho.sum().sqrt()
             }).sum();
             results.push((cost, delay));
@@ -412,7 +412,7 @@ impl<'a> SyncProblem<'a> {
                 let m = opt_guess_translational_motion(&p, 20);
                 let k = clamp_k(1.0 / (&p * &m).norm() * 1e2);
                 let r = (&p * &m) * (k / m.norm());
-                let rho = r.map(|v| libm::log1p(v * v).sqrt());
+                let rho = r.map(|v| (v * v).ln_1p().sqrt());
                 rho.sum().sqrt()
             }).sum();
             curve.push((cost, delay));
@@ -480,7 +480,7 @@ impl<'a> SyncProblem<'a> {
                 let m = opt_guess_translational_motion(&p, 20);
                 let k = clamp_k(1.0 / (&p * &m).norm() * 1e2);
                 let r = (&p * &m) * (k / m.norm());
-                let rho = r.map(|v| libm::log1p(v * v).sqrt());
+                let rho = r.map(|v| (v * v).ln_1p().sqrt());
                 rho.sum().sqrt()
             }).sum();
             delays[i] = delay;
@@ -490,6 +490,7 @@ impl<'a> SyncProblem<'a> {
 }
 
 
+#[inline]
 pub fn opt_compute_problem(timestamp_us: i64, gyro_delay: f64, data: &OptData) -> MatrixXx3<f64> {
     if let Some(flow) = data.frame_data.get(&timestamp_us) {
         let ap = &flow.rays_a;
@@ -514,6 +515,7 @@ pub fn opt_compute_problem(timestamp_us: i64, gyro_delay: f64, data: &OptData) -
     }
 }
 
+#[inline]
 pub fn opt_guess_translational_motion(problem: &MatrixXx3<f64>, max_iters: i32) -> DVector<f64> {
     if problem.is_empty() { return DVector::from_element(0, 0.0); }
     let mut nproblem = problem.clone();
@@ -539,10 +541,13 @@ pub fn opt_guess_translational_motion(problem: &MatrixXx3<f64>, max_iters: i32) 
         let v: DVector<f64> = convert(safe_normalize(v3.transpose()));
 
         let residuals = &nproblem * &v;
-        let mut residuals2 = residuals.map(|v| v * v).as_slice().to_vec(); // TODO
+        let mut residuals2 = residuals.map(|v| v * v).as_slice().to_vec();
 
-        residuals2.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let med = residuals2[residuals2.len() / 4];
+        // `sort_by` + `[k]` → `select_nth_unstable_by` + `[k]` — O(N) quickselect
+        // instead of O(N log N) sort; `residuals2[k]` value is identical.
+        let k = residuals2.len() / 4;
+        residuals2.select_nth_unstable_by(k, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let med = residuals2[k];
         if med < least_med {
             least_med = med;
             best_sol = v;

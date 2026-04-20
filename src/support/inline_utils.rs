@@ -7,6 +7,7 @@
 use nalgebra::*;
 use rand::prelude::*;
 
+#[inline]
 pub fn safe_normalize(m: Vector3<f64>) -> Vector3<f64> {
     let norm = m.norm();
     if norm < 1e-12 {
@@ -34,7 +35,7 @@ pub fn sqrt_jac(mut x: DVector<f64>) -> (DVector<f64>, SquareMatrix<f64, Dyn, Ve
 }
 
 pub fn log1p_jac(x: DVector<f64>) -> (DVector<f64>, SquareMatrix<f64, Dyn, VecStorage<f64, Dyn, Dyn>>) {
-    (x.map(libm::log1p), SquareMatrix::from_diagonal(&x.map(|v| 1.0 / (1.0 + v))))
+    (x.map(|v| v.ln_1p()), SquareMatrix::from_diagonal(&x.map(|v| 1.0 / (1.0 + v))))
 }
 
 pub fn sum_jac(x: &DMatrix<f64>) -> (Matrix1xX<f64>, Matrix1xX<f64>) {
@@ -51,6 +52,7 @@ pub fn mul_const_jac(x: &DMatrix<f64>, y: f64) -> (DMatrix<f64>, DMatrix<f64>) {
     (x * y, dx * y)
 }
 
+#[inline]
 pub fn clamp_k(k : f64) -> f64 {
     k.clamp(1e1, 1e3)
 }
