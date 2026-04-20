@@ -382,6 +382,69 @@ impl<'a> SyncProblem<'a> {
         }
     }
 
+    /// Same as [`full_sync`] but also returns the pre-search grid cost curve
+    /// (cost, delay_s) in scan order. Lets callers reuse the curve generated
+    /// during the internal pre_sync step instead of scanning the same grid
+    /// again. Semantically equivalent to `full_sync` for the returned best
+    /// (cost, delay) pair (same pre_sync grid, same LBFGS iterations).
+    pub fn full_sync_with_curve(&self, initial_delay: f64, ts_from: i64, ts_to: i64, search_step: f64, search_radius: f64, iterations: usize) -> Option<((f64, f64), Vec<(f64, f64)>)> {
+        if self.problem.quats.is_empty() || search_step <= 0.0 || search_radius <= 0.0 {
+            log::error!("Invalid params! quats.is_empty: {}, search_step: {search_step}, search_radius: {search_radius}", self.problem.quats.is_empty());
+            return None;
+        }
+        let timestamps: Vec<i64> = self.problem.frame_data.range(ts_from..ts_to).map(|(k, _)| *k).collect();
+
+        let delays_len = (search_radius * 2.0) / search_step;
+        let mut counter = 0.0;
+        let mut curve: Vec<(f64, f64)> = Vec::with_capacity(delays_len.ceil() as usize + 2);
+
+        let mut delay = initial_delay - search_radius;
+        while delay < initial_delay + search_radius {
+            let cost: f64 = timestamps.par_iter().map(|ts| {
+                let p = opt_compute_problem(*ts, delay, &self.problem);
+                let m = opt_guess_translational_motion(&p, 20);
+                let k = clamp_k(1.0 / (&p * &m).norm() * 1e2);
+                let r = (&p * &m) * (k / m.norm());
+                let rho = r.map(|v| libm::log1p(v * v).sqrt());
+                rho.sum().sqrt()
+            }).sum();
+            curve.push((cost, delay));
+            delay += search_step;
+
+            if let Some(ref cb) = self.progress_cb {
+                if !cb((counter / delays_len) * 0.5) {
+                    return None;
+                }
+            }
+            counter += 1.0;
+        }
+        if curve.is_empty() {
+            return None;
+        }
+        let mut best: (f64, f64) = curve.iter().cloned().fold(
+            (f64::INFINITY, 0.0),
+            |acc, x| if x.0 < acc.0 { x } else { acc },
+        );
+        if !best.0.is_finite() {
+            return None;
+        }
+
+        for i in 0..iterations {
+            if let Some(ref cb) = self.progress_cb {
+                if !cb(0.5 + (i as f64 / iterations as f64) * 0.5) {
+                    return None;
+                }
+            }
+            if let Some(d) = self.sync(best.1, ts_from, ts_to, initial_delay, search_radius) {
+                best = d;
+            }
+        }
+        if let Some(ref cb) = self.progress_cb {
+            cb(1.0);
+        }
+        Some((best, curve))
+    }
+
     pub fn debug_pre_sync(&self, initial_delay: f64, ts_from: i64, ts_to: i64, search_radius: f64, delays: &mut [f64], costs: &mut [f64], point_count: usize) {
         let timestamps: Vec<i64> = self.problem.frame_data.range(ts_from..ts_to).map(|(k, _)| *k).collect();
 
