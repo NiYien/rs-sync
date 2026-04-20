@@ -387,6 +387,12 @@ impl<'a> SyncProblem<'a> {
     /// during the internal pre_sync step instead of scanning the same grid
     /// again. Semantically equivalent to `full_sync` for the returned best
     /// (cost, delay) pair (same pre_sync grid, same LBFGS iterations).
+    ///
+    /// Emits `[rs-sync perf]` log lines breaking down:
+    ///   - `grid_scan_ms` — pre-search grid sweep (N = 2·search_radius/search_step points)
+    ///   - `lbfgs_iter_i_ms` — each LBFGS iteration via `self.sync(...)`
+    /// so callers can see how the total cost is split between grid scan and
+    /// LBFGS refinement.
     pub fn full_sync_with_curve(&self, initial_delay: f64, ts_from: i64, ts_to: i64, search_step: f64, search_radius: f64, iterations: usize) -> Option<((f64, f64), Vec<(f64, f64)>)> {
         if self.problem.quats.is_empty() || search_step <= 0.0 || search_radius <= 0.0 {
             log::error!("Invalid params! quats.is_empty: {}, search_step: {search_step}, search_radius: {search_radius}", self.problem.quats.is_empty());
@@ -398,6 +404,7 @@ impl<'a> SyncProblem<'a> {
         let mut counter = 0.0;
         let mut curve: Vec<(f64, f64)> = Vec::with_capacity(delays_len.ceil() as usize + 2);
 
+        let grid_t0 = std::time::Instant::now();
         let mut delay = initial_delay - search_radius;
         while delay < initial_delay + search_radius {
             let cost: f64 = timestamps.par_iter().map(|ts| {
@@ -418,7 +425,10 @@ impl<'a> SyncProblem<'a> {
             }
             counter += 1.0;
         }
+        let grid_scan_ms = grid_t0.elapsed().as_secs_f64() * 1000.0;
+        let grid_points = curve.len();
         if curve.is_empty() {
+            log::info!("[rs-sync perf] full_sync_with_curve: grid_scan={:.1}ms (0 points, aborting)", grid_scan_ms);
             return None;
         }
         let mut best: (f64, f64) = curve.iter().cloned().fold(
@@ -426,22 +436,36 @@ impl<'a> SyncProblem<'a> {
             |acc, x| if x.0 < acc.0 { x } else { acc },
         );
         if !best.0.is_finite() {
+            log::info!("[rs-sync perf] full_sync_with_curve: grid_scan={:.1}ms ({} points, non-finite best, aborting)", grid_scan_ms, grid_points);
             return None;
         }
 
+        let mut lbfgs_ms_per_iter: Vec<f64> = Vec::with_capacity(iterations);
         for i in 0..iterations {
             if let Some(ref cb) = self.progress_cb {
                 if !cb(0.5 + (i as f64 / iterations as f64) * 0.5) {
                     return None;
                 }
             }
+            let iter_t0 = std::time::Instant::now();
             if let Some(d) = self.sync(best.1, ts_from, ts_to, initial_delay, search_radius) {
                 best = d;
             }
+            lbfgs_ms_per_iter.push(iter_t0.elapsed().as_secs_f64() * 1000.0);
         }
         if let Some(ref cb) = self.progress_cb {
             cb(1.0);
         }
+        let lbfgs_total_ms: f64 = lbfgs_ms_per_iter.iter().sum();
+        let per_iter_str = lbfgs_ms_per_iter.iter()
+            .map(|ms| format!("{:.1}", ms))
+            .collect::<Vec<_>>()
+            .join(", ");
+        log::info!(
+            "[rs-sync perf] full_sync_with_curve: grid_scan={:.1}ms ({} pts, {:.2}ms/pt) | lbfgs_total={:.1}ms [{}ms] | iters={}",
+            grid_scan_ms, grid_points, grid_scan_ms / grid_points as f64,
+            lbfgs_total_ms, per_iter_str, iterations
+        );
         Some((best, curve))
     }
 
