@@ -11,6 +11,12 @@ mod support {
 }
 use support::{ backtrack::*, ndspline::*, quat::*, inline_utils::* };
 
+// Per-point residual evaluation + closed-form gain profile (gyroflow change
+// `sync-likelihood-nuisance`). New API only — fully independent of the
+// pre_sync/sync/full_sync hot paths below.
+mod residuals;
+pub use residuals::*;
+
 use nalgebra::*;
 use superslice::*;
 use argmin::{ core::{ Gradient, CostFunction, Executor, Error }, solver::linesearch::*, solver::linesearch::condition::ArmijoCondition, solver::quasinewton::LBFGS };
